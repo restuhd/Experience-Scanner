@@ -1,0 +1,750 @@
+--[[
+    ██╗   ██╗██╗██████╗ ██╗   ██╗███████╗    ███████╗ ██████╗ █████╗ ███╗   ██╗███╗   ██╗███████╗██████╗
+    ██║   ██║██║██╔══██╗██║   ██║██╔════╝    ██╔════╝██╔════╝██╔══██╗████╗  ██║████╗  ██║██╔════╝██╔══██╗
+    ██║   ██║██║██████╔╝██║   ██║███████╗    ███████╗██║     ███████║██╔██╗ ██║██╔██╗ ██║█████╗  ██████╔╝
+    ╚██╗ ██╔╝██║██╔══██╗██║   ██║╚════██║    ╚════██║██║     ██╔══██║██║╚██╗██║██║╚██╗██║██╔══╝  ██╔══██╗
+     ╚████╔╝ ██║██║  ██║╚██████╔╝███████║    ███████║╚██████╗██║  ██║██║ ╚████║██║ ╚████║███████╗██║  ██║
+      ╚═══╝  ╚═╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝    ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝
+
+    Experience Scanner v1.0
+    Executor-compatible | Scan script berbahaya di game Roblox
+    Dibuat untuk keperluan analisis & keamanan game khususnya uncopylocked.
+--]]
+
+-- ══════════════════════════════════════════════════════════════
+--  SERVICES
+-- ══════════════════════════════════════════════════════════════
+local Players          = game:GetService("Players")
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService       = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ══════════════════════════════════════════════════════════════
+--  GUI PARENT (CoreGui → PlayerGui fallback)
+-- ══════════════════════════════════════════════════════════════
+local guiParent
+do
+    local ok, core = pcall(function() return game:GetService("CoreGui") end)
+    guiParent = (ok and core) or LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Hapus instance lama jika ada
+if guiParent:FindFirstChild("VS_VirusScanner") then
+    guiParent:FindFirstChild("VS_VirusScanner"):Destroy()
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  PALETTE
+-- ══════════════════════════════════════════════════════════════
+local C = {
+    bg        = Color3.fromRGB(14, 14, 22),
+    surface   = Color3.fromRGB(20, 20, 32),
+    elevated  = Color3.fromRGB(26, 26, 42),
+    border    = Color3.fromRGB(44, 44, 66),
+    accent    = Color3.fromRGB(255, 75,  75),   -- merah bahaya
+    accentDim = Color3.fromRGB(140, 40,  40),
+    safe      = Color3.fromRGB(72,  199, 142),
+    warn      = Color3.fromRGB(255, 196,  57),
+    info      = Color3.fromRGB(100, 170, 255),
+    high      = Color3.fromRGB(255,  75,  75),
+    med       = Color3.fromRGB(255, 165,  50),
+    low       = Color3.fromRGB(100, 170, 255),
+    text      = Color3.fromRGB(225, 225, 240),
+    subtext   = Color3.fromRGB(120, 120, 148),
+    row0      = Color3.fromRGB(18,  18,  30),
+    row1      = Color3.fromRGB(22,  22,  36),
+}
+
+-- ══════════════════════════════════════════════════════════════
+--  PATTERN DATABASE (risiko)
+-- ══════════════════════════════════════════════════════════════
+--  Setiap entry: { cari = string (plain), level = "HIGH"/"MED"/"LOW", label = keterangan }
+local PATTERNS = {
+    -- ▸ HIGH ─ eksekusi kode arbitrary / penghancuran
+    { cari="loadstring",              level="HIGH", label="Eksekusi kode dinamis"         },
+    { cari="HttpGet",                 level="HIGH", label="Fetch kode dari URL"            },
+    { cari="HttpPost",                level="HIGH", label="Kirim data ke URL"              },
+    { cari="GetAsync",                level="HIGH", label="HTTP request tersembunyi"       },
+    { cari="PostAsync",               level="HIGH", label="HTTP POST tersembunyi"          },
+    { cari="ClearAllChildren",        level="HIGH", label="Hapus semua objek"              },
+    { cari="require(game",            level="HIGH", label="Require dari game (ID eksternal)"},
+    -- ▸ MED ─ perilaku mencurigakan
+    { cari="script:Clone()",          level="MED",  label="Script mengklon dirinya"        },
+    { cari=":Clone()",                level="MED",  label="Kloning objek tidak wajar"      },
+    { cari="game.Players.LocalPlayer",level="MED",  label="Akses data player lokal"        },
+    { cari="FireServer",              level="MED",  label="Memanggil RemoteEvent"          },
+    { cari="InvokeServer",            level="MED",  label="Memanggil RemoteFunction"       },
+    { cari="Instance.new(\"Script\"", level="MED",  label="Membuat Script baru di runtime" },
+    { cari="game:GetService(\"ScriptContext\")", level="MED", label="Akses ScriptContext" },
+    -- ▸ LOW ─ perlu dicek konteks
+    { cari="pcall",                   level="LOW",  label="Menyembunyikan error"           },
+    { cari="xpcall",                  level="LOW",  label="Menyembunyikan error (xpcall)"  },
+    { cari="getfenv",                 level="LOW",  label="Akses environment lua"          },
+    { cari="setfenv",                 level="LOW",  label="Modifikasi environment lua"     },
+    { cari="rawget",                  level="LOW",  label="Bypass metamethod"             },
+    { cari="rawset",                  level="LOW",  label="Bypass metamethod"             },
+}
+
+-- Parent class yang TIDAK wajar untuk menyimpan Script
+local SUSPICIOUS_PARENTS = {
+    Sound=true, StringValue=true, IntValue=true, BoolValue=true,
+    NumberValue=true, ObjectValue=true, CFrameValue=true, Vector3Value=true,
+    Color3Value=true, Part=true, UnionOperation=true, MeshPart=true,
+    SpecialMesh=true, Decal=true, Texture=true, BasePart=true,
+}
+
+-- ══════════════════════════════════════════════════════════════
+--  UTILITAS
+-- ══════════════════════════════════════════════════════════════
+local function tween(obj, t, props)
+    TweenService:Create(obj, TweenInfo.new(t, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props):Play()
+end
+
+local function corner(r, p)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = p
+    return c
+end
+
+local function stroke(col, thick, p)
+    local s = Instance.new("UIStroke")
+    s.Color = col; s.Thickness = thick; s.Parent = p
+    return s
+end
+
+local function label(props, p)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Font = props.font or Enum.Font.Gotham
+    for k,v in pairs(props) do
+        if k ~= "font" then
+            pcall(function() l[k] = v end)
+        end
+    end
+    l.Parent = p
+    return l
+end
+
+local function btn(props, p)
+    local b = Instance.new("TextButton")
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    b.Font = props.font or Enum.Font.GothamBold
+    for k,v in pairs(props) do
+        if k ~= "font" then
+            pcall(function() b[k] = v end)
+        end
+    end
+    b.Parent = p
+    return b
+end
+
+local function frame(props, p)
+    local f = Instance.new("Frame")
+    f.BorderSizePixel = 0
+    for k,v in pairs(props) do
+        pcall(function() f[k] = v end)
+    end
+    f.Parent = p
+    return f
+end
+
+-- Path singkat: ambil 3 ancestor
+local function shortPath(obj)
+    local parts = {}
+    local cur = obj
+    for _ = 1, 3 do
+        if cur and cur ~= game then
+            table.insert(parts, 1, cur.Name)
+            cur = cur.Parent
+        end
+    end
+    return table.concat(parts, " › ")
+end
+
+-- Cek apakah nama script terlihat generated/acak
+local function isObfuscatedName(name)
+    -- nama dengan karakter hex atau karakter acak > 12 char tanpa spasi
+    if #name > 14 and not name:find(" ") then
+        local hex = name:match("^[0-9a-fA-F]+$")
+        if hex then return true end
+        -- cek entropy kasar: >70% karakter non-huruf umum
+        local nonAlpha = 0
+        for _ in name:gmatch("[^a-zA-Z]") do nonAlpha += 1 end
+        if nonAlpha / #name > 0.5 then return true end
+    end
+    return false
+end
+
+-- Hitung karakter escaped (\NNN) – indikator obfuscation string
+local function countEscapes(src)
+    local n = 0
+    for _ in src:gmatch("\\%d%d%d") do n += 1 end
+    return n
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  BUILD GUI
+-- ══════════════════════════════════════════════════════════════
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name           = "ES_ExperienceScanner"
+ScreenGui.ResetOnSpawn   = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent         = guiParent
+
+-- ── Main window ──────────────────────────────────────────────
+local WIN_W, WIN_H = 580, 590
+local Main = frame({
+    Name            = "Main",
+    Size            = UDim2.new(0, WIN_W, 0, WIN_H),
+    Position        = UDim2.new(0.5, -WIN_W/2, 0.5, -WIN_H/2),
+    BackgroundColor3= C.bg,
+}, ScreenGui)
+corner(12, Main)
+stroke(C.border, 1.5, Main)
+
+-- ── Top gradient bar ─────────────────────────────────────────
+local GradBar = frame({ Size=UDim2.new(1,0,0,3), BackgroundColor3=C.bg }, Main)
+do
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,   C.accent),
+        ColorSequenceKeypoint.new(0.5, C.warn),
+        ColorSequenceKeypoint.new(1,   C.info),
+    })
+    g.Rotation = 90
+    g.Parent = GradBar
+end
+
+-- ── Header ───────────────────────────────────────────────────
+local Header = frame({
+    Name            = "Header",
+    Size            = UDim2.new(1, 0, 0, 52),
+    Position        = UDim2.new(0, 0, 0, 3),
+    BackgroundColor3= C.surface,
+}, Main)
+
+-- icon
+label({
+    Size     = UDim2.new(0,36,0,36),
+    Position = UDim2.new(0,14,0.5,-18),
+    Text     = "🛡️",
+    TextSize = 22,
+    TextXAlignment = Enum.TextXAlignment.Center,
+    TextYAlignment = Enum.TextYAlignment.Center,
+}, Header)
+
+-- title
+label({
+    Size         = UDim2.new(0.55,0,0,22),
+    Position     = UDim2.new(0,54,0,8),
+    Text         = "Roblox Virus Scanner",
+    TextColor3   = C.text,
+    TextSize     = 15,
+    font         = Enum.Font.GothamBold,
+}, Header)
+
+label({
+    Size         = UDim2.new(0.55,0,0,16),
+    Position     = UDim2.new(0,55,0,28),
+    Text         = "v1.0.0  •  Executor Compatible",
+    TextColor3   = C.subtext,
+    TextSize     = 10,
+}, Header)
+
+-- close button
+local CloseBtn = btn({
+    Size             = UDim2.new(0,28,0,28),
+    Position         = UDim2.new(1,-40,0.5,-14),
+    BackgroundColor3 = Color3.fromRGB(180,50,50),
+    Text             = "✕",
+    TextColor3       = Color3.fromRGB(255,255,255),
+    TextSize         = 12,
+}, Header)
+corner(6, CloseBtn)
+CloseBtn.MouseButton1Click:Connect(function() ScreenGui:Destroy() end)
+CloseBtn.MouseEnter:Connect(function() tween(CloseBtn,0.15,{BackgroundColor3=Color3.fromRGB(220,60,60)}) end)
+CloseBtn.MouseLeave:Connect(function() tween(CloseBtn,0.15,{BackgroundColor3=Color3.fromRGB(180,50,50)}) end)
+
+-- minimize button
+local MinBtn = btn({
+    Size             = UDim2.new(0,28,0,28),
+    Position         = UDim2.new(1,-74,0.5,-14),
+    BackgroundColor3 = Color3.fromRGB(190,140,30),
+    Text             = "–",
+    TextColor3       = Color3.fromRGB(255,255,255),
+    TextSize         = 16,
+    font             = Enum.Font.GothamBold,
+}, Header)
+corner(6, MinBtn)
+
+-- ── Draggable ────────────────────────────────────────────────
+do
+    local dragging, dragStart, framePos = false, nil, nil
+    Header.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging  = true
+            dragStart = inp.Position
+            framePos  = Main.Position
+        end
+    end)
+    Header.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = inp.Position - dragStart
+            Main.Position = UDim2.new(
+                framePos.X.Scale, framePos.X.Offset + d.X,
+                framePos.Y.Scale, framePos.Y.Offset + d.Y
+            )
+        end
+    end)
+end
+
+-- ── Minimize logic ───────────────────────────────────────────
+local minimized = false
+MinBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    tween(Main, 0.25, { Size = minimized and UDim2.new(0,WIN_W,0,55) or UDim2.new(0,WIN_W,0,WIN_H) })
+    MinBtn.Text = minimized and "+" or "–"
+end)
+MinBtn.MouseEnter:Connect(function() tween(MinBtn,0.15,{BackgroundColor3=Color3.fromRGB(230,170,40)}) end)
+MinBtn.MouseLeave:Connect(function() tween(MinBtn,0.15,{BackgroundColor3=Color3.fromRGB(190,140,30)}) end)
+
+-- ── Content container ────────────────────────────────────────
+local Content = frame({
+    Size             = UDim2.new(1,-20,1,-60),
+    Position         = UDim2.new(0,10,0,58),
+    BackgroundTransparency = 1,
+}, Main)
+
+-- ── Stats bar (4 kotak) ──────────────────────────────────────
+local StatsRow = frame({
+    Size             = UDim2.new(1,0,0,64),
+    BackgroundTransparency = 1,
+}, Content)
+
+local statData = {
+    { key="High",   label="HIGH",        color=C.high },
+    { key="Med",    label="MEDIUM",      color=C.med  },
+    { key="Low",    label="LOW",         color=C.low  },
+    { key="Total",  label="TOTAL SCRIPT",color=C.text },
+}
+local statValues = {}
+
+for i, sd in ipairs(statData) do
+    local box = frame({
+        Size             = UDim2.new(0.25,-4,1,0),
+        Position         = UDim2.new((i-1)*0.25, i==1 and 0 or 3, 0, 0),
+        BackgroundColor3 = C.elevated,
+    }, StatsRow)
+    corner(8, box)
+    stroke(C.border, 1, box)
+
+    local valLbl = label({
+        Size       = UDim2.new(1,0,0,32),
+        Position   = UDim2.new(0,0,0,6),
+        Text       = "0",
+        TextColor3 = sd.color,
+        TextSize   = 24,
+        font       = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center,
+    }, box)
+
+    label({
+        Size       = UDim2.new(1,-8,0,16),
+        Position   = UDim2.new(0,4,0,38),
+        Text       = sd.label,
+        TextColor3 = C.subtext,
+        TextSize   = 9,
+        font       = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center,
+    }, box)
+
+    statValues[sd.key] = valLbl
+end
+
+-- ── Button row ───────────────────────────────────────────────
+local BtnRow = frame({
+    Size             = UDim2.new(1,0,0,32),
+    Position         = UDim2.new(0,0,0,72),
+    BackgroundTransparency = 1,
+}, Content)
+
+local ScanBtn = btn({
+    Size             = UDim2.new(0,150,1,0),
+    BackgroundColor3 = C.accent,
+    Text             = "▶  SCAN SEKARANG",
+    TextColor3       = Color3.fromRGB(255,255,255),
+    TextSize         = 12,
+}, BtnRow)
+corner(7, ScanBtn)
+
+local ClearBtn = btn({
+    Size             = UDim2.new(0,100,1,0),
+    Position         = UDim2.new(0,156,0,0),
+    BackgroundColor3 = C.elevated,
+    Text             = "🗑  RESET",
+    TextColor3       = C.subtext,
+    TextSize         = 12,
+}, BtnRow)
+corner(7, ClearBtn)
+stroke(C.border, 1, ClearBtn)
+
+-- Status text
+local StatusLbl = label({
+    Size       = UDim2.new(0,240,1,0),
+    Position   = UDim2.new(0,264,0,0),
+    Text       = "Siap memindai...",
+    TextColor3 = C.subtext,
+    TextSize   = 11,
+    TextYAlignment = Enum.TextYAlignment.Center,
+}, BtnRow)
+
+-- ── Progress bar ─────────────────────────────────────────────
+local ProgBg = frame({
+    Size             = UDim2.new(1,0,0,5),
+    Position         = UDim2.new(0,0,0,112),
+    BackgroundColor3 = C.border,
+}, Content)
+corner(3, ProgBg)
+
+local ProgFill = frame({
+    Size             = UDim2.new(0,0,1,0),
+    BackgroundColor3 = C.accent,
+}, ProgBg)
+corner(3, ProgFill)
+
+-- ── Column header ─────────────────────────────────────────────
+local ColHdr = frame({
+    Size             = UDim2.new(1,0,0,26),
+    Position         = UDim2.new(0,0,0,124),
+    BackgroundColor3 = C.elevated,
+}, Content)
+corner(6, ColHdr)
+
+local function colLabel(txt, x, w)
+    label({
+        Size       = UDim2.new(0,w,1,0),
+        Position   = UDim2.new(0,x,0,0),
+        Text       = txt,
+        TextColor3 = C.subtext,
+        TextSize   = 10,
+        font       = Enum.Font.GothamBold,
+    }, ColHdr)
+end
+colLabel("  RISIKO",   0,   74)
+colLabel("NAMA",       80,  130)
+colLabel("TIPE",       214, 84)
+colLabel("LOKASI",     300, 140)
+colLabel("KETERANGAN", 444, 130)
+
+-- ── Scroll list ───────────────────────────────────────────────
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size                 = UDim2.new(1,0,1,-156)
+Scroll.Position             = UDim2.new(0,0,0,156)
+Scroll.BackgroundTransparency = 1
+Scroll.BorderSizePixel      = 0
+Scroll.ScrollBarThickness   = 4
+Scroll.ScrollBarImageColor3 = C.accent
+Scroll.CanvasSize           = UDim2.new(0,0,0,0)
+Scroll.Parent               = Content
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ListLayout.Padding   = UDim.new(0, 3)
+ListLayout.Parent    = Scroll
+
+ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, ListLayout.AbsoluteContentSize.Y + 8)
+end)
+
+-- Empty placeholder
+local EmptyLbl = label({
+    Size           = UDim2.new(1,0,0,50),
+    Position       = UDim2.new(0,0,0,16),
+    Text           = "Tekan  ▶  SCAN SEKARANG  untuk memulai pemindaian.",
+    TextColor3     = C.subtext,
+    TextSize       = 12,
+    TextXAlignment = Enum.TextXAlignment.Center,
+}, Scroll)
+
+-- ══════════════════════════════════════════════════════════════
+--  ROW BUILDER
+-- ══════════════════════════════════════════════════════════════
+local function riskColor(lvl)
+    if lvl == "HIGH" then return C.high
+    elseif lvl == "MED" then return C.med
+    else return C.low end
+end
+
+local rowCount = 0
+
+local function addRow(scriptObj, level, reason, isOdd)
+    EmptyLbl.Visible = false
+    rowCount += 1
+
+    local row = frame({
+        Size             = UDim2.new(1,-2,0,36),
+        BackgroundColor3 = isOdd and C.row0 or C.row1,
+        LayoutOrder      = rowCount,
+    }, Scroll)
+    corner(6, row)
+
+    -- Hover highlight
+    row.MouseEnter:Connect(function()
+        tween(row, 0.12, { BackgroundColor3 = C.elevated })
+    end)
+    row.MouseLeave:Connect(function()
+        tween(row, 0.12, { BackgroundColor3 = isOdd and C.row0 or C.row1 })
+    end)
+
+    -- Risk badge
+    local badge = frame({
+        Size             = UDim2.new(0,58,0,20),
+        Position         = UDim2.new(0,8,0.5,-10),
+        BackgroundColor3 = riskColor(level),
+        BackgroundTransparency = 0.75,
+    }, row)
+    corner(4, badge)
+    do
+        local s = Instance.new("UIStroke")
+        s.Color = riskColor(level); s.Thickness = 1; s.Transparency = 0.4
+        s.Parent = badge
+    end
+    label({
+        Size           = UDim2.new(1,0,1,0),
+        Text           = level,
+        TextColor3     = riskColor(level),
+        TextSize       = 9,
+        font           = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center,
+    }, badge)
+
+    -- Script name
+    label({
+        Size       = UDim2.new(0,130,0,18),
+        Position   = UDim2.new(0,80,0,4),
+        Text       = scriptObj.Name,
+        TextColor3 = C.text,
+        TextSize   = 11,
+        font       = Enum.Font.GothamBold,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+
+    -- Script type
+    label({
+        Size       = UDim2.new(0,130,0,14),
+        Position   = UDim2.new(0,80,0,22),
+        Text       = scriptObj.ClassName,
+        TextColor3 = C.subtext,
+        TextSize   = 9,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+
+    -- Class/type badge
+    label({
+        Size       = UDim2.new(0,80,1,0),
+        Position   = UDim2.new(0,214,0,0),
+        Text       = scriptObj.ClassName,
+        TextColor3 = C.info,
+        TextSize   = 10,
+        font       = Enum.Font.GothamBold,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+
+    -- Path
+    label({
+        Size       = UDim2.new(0,140,1,0),
+        Position   = UDim2.new(0,300,0,0),
+        Text       = shortPath(scriptObj.Parent),
+        TextColor3 = C.subtext,
+        TextSize   = 10,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+
+    -- Reason
+    label({
+        Size       = UDim2.new(0,128,1,0),
+        Position   = UDim2.new(0,444,0,0),
+        Text       = reason,
+        TextColor3 = C.subtext,
+        TextSize   = 10,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  CLEAR
+-- ══════════════════════════════════════════════════════════════
+local function clearAll()
+    for _, ch in ipairs(Scroll:GetChildren()) do
+        if ch:IsA("Frame") then ch:Destroy() end
+    end
+    EmptyLbl.Visible  = true
+    rowCount          = 0
+    statValues.High.Text  = "0"
+    statValues.Med.Text   = "0"
+    statValues.Low.Text   = "0"
+    statValues.Total.Text = "0"
+    StatusLbl.Text        = "Siap memindai..."
+    StatusLbl.TextColor3  = C.subtext
+    ProgFill.Size         = UDim2.new(0,0,1,0)
+    ProgFill.BackgroundColor3 = C.accent
+end
+
+ClearBtn.MouseButton1Click:Connect(clearAll)
+ClearBtn.MouseEnter:Connect(function() tween(ClearBtn,0.15,{BackgroundColor3=C.border}) end)
+ClearBtn.MouseLeave:Connect(function() tween(ClearBtn,0.15,{BackgroundColor3=C.elevated}) end)
+
+-- ══════════════════════════════════════════════════════════════
+--  SCAN ENGINE
+-- ══════════════════════════════════════════════════════════════
+local scanning = false
+
+ScanBtn.MouseButton1Click:Connect(function()
+    if scanning then return end
+    scanning = true
+    clearAll()
+
+    ScanBtn.Text             = "⏳  MEMINDAI..."
+    ScanBtn.BackgroundColor3 = C.accentDim
+
+    -- Kumpulkan semua LuaSourceContainer (Script, LocalScript, ModuleScript)
+    local allScripts = {}
+    for _, v in ipairs(game:GetDescendants()) do
+        if v:IsA("LuaSourceContainer") then
+            table.insert(allScripts, v)
+        end
+    end
+
+    statValues.Total.Text = tostring(#allScripts)
+    StatusLbl.Text        = "Memindai " .. #allScripts .. " script..."
+    StatusLbl.TextColor3  = C.subtext
+
+    local hCount, mCount, lCount = 0, 0, 0
+    local isOdd = true
+
+    for i, s in ipairs(allScripts) do
+        -- Progress bar
+        local pct = i / math.max(#allScripts, 1)
+        tween(ProgFill, 0.06, { Size = UDim2.new(pct, 0, 1, 0) })
+
+        local found = false  -- hanya tambahkan 1 baris per script (risiko tertinggi)
+
+        -- ── 1. Cek parent mencurigakan ─────────────────────────
+        if s.Parent and SUSPICIOUS_PARENTS[s.Parent.ClassName] then
+            addRow(s, "HIGH", "Parent: " .. s.Parent.ClassName, isOdd)
+            isOdd = not isOdd; hCount += 1; found = true
+        end
+
+        -- ── 2. Cek nama ter-obfuscate ──────────────────────────
+        if not found and isObfuscatedName(s.Name) then
+            addRow(s, "HIGH", "Nama script ter-obfuscate", isOdd)
+            isOdd = not isOdd; hCount += 1; found = true
+        end
+
+        -- ── 3. Cek Disabled (Script/LocalScript) ──────────────
+        if not found and (s:IsA("Script") or s:IsA("LocalScript")) then
+            if s.Disabled then
+                addRow(s, "MED", "Script dinonaktifkan", isOdd)
+                isOdd = not isOdd; mCount += 1; found = true
+            end
+        end
+
+        -- ── 4. Cek konten source ────────────────────────────────
+        if not found then
+            local ok, src = pcall(function() return s.Source end)
+            if ok and src and #src > 0 then
+
+                -- Cek obfuscation string (banyak \NNN)
+                if not found and #src > 300 and countEscapes(src) > 15 then
+                    addRow(s, "HIGH", "Kode ter-obfuscate (escape chars)", isOdd)
+                    isOdd = not isOdd; hCount += 1; found = true
+                end
+
+                -- Cek setiap pattern, prioritaskan HIGH dulu
+                if not found then
+                    local bestLevel, bestLabel = nil, nil
+                    local levelOrder = { HIGH=3, MED=2, LOW=1 }
+
+                    for _, pat in ipairs(PATTERNS) do
+                        if src:find(pat.cari, 1, true) then
+                            local cur = levelOrder[pat.level] or 0
+                            local best = levelOrder[bestLevel] or 0
+                            if cur > best then
+                                bestLevel = pat.level
+                                bestLabel = pat.label
+                            end
+                        end
+                    end
+
+                    if bestLevel then
+                        addRow(s, bestLevel, bestLabel, isOdd)
+                        isOdd = not isOdd
+                        if bestLevel == "HIGH"     then hCount += 1
+                        elseif bestLevel == "MED"  then mCount += 1
+                        else                            lCount += 1 end
+                    end
+                end
+            end
+        end
+
+        -- Update counter setiap 5 item
+        if i % 5 == 0 then
+            statValues.High.Text = tostring(hCount)
+            statValues.Med.Text  = tostring(mCount)
+            statValues.Low.Text  = tostring(lCount)
+        end
+
+        -- Yield setiap 25 untuk hindari freeze
+        if i % 25 == 0 then task.wait() end
+    end
+
+    -- ── Finalisasi ─────────────────────────────────────────────
+    statValues.High.Text = tostring(hCount)
+    statValues.Med.Text  = tostring(mCount)
+    statValues.Low.Text  = tostring(lCount)
+
+    ProgFill.Size = UDim2.new(1, 0, 1, 0)
+
+    local total = hCount + mCount + lCount
+    if total == 0 then
+        ProgFill.BackgroundColor3 = C.safe
+        StatusLbl.Text      = "✅  Bersih! Tidak ada ancaman ditemukan."
+        StatusLbl.TextColor3 = C.safe
+        EmptyLbl.Text        = "✅  Tidak ada script mencurigakan ditemukan!"
+        EmptyLbl.TextColor3  = C.safe
+    elseif hCount > 0 then
+        ProgFill.BackgroundColor3 = C.high
+        StatusLbl.Text       = "🚨  Ditemukan " .. total .. " masalah! (" .. hCount .. " HIGH)"
+        StatusLbl.TextColor3 = C.high
+    else
+        ProgFill.BackgroundColor3 = C.warn
+        StatusLbl.Text       = "⚠️  Ditemukan " .. total .. " masalah. Periksa lebih lanjut."
+        StatusLbl.TextColor3 = C.warn
+    end
+
+    ScanBtn.Text             = "▶  SCAN SEKARANG"
+    ScanBtn.BackgroundColor3 = C.accent
+    scanning = false
+end)
+
+ScanBtn.MouseEnter:Connect(function()
+    if not scanning then tween(ScanBtn,0.15,{BackgroundColor3=Color3.fromRGB(220,60,60)}) end
+end)
+ScanBtn.MouseLeave:Connect(function()
+    if not scanning then tween(ScanBtn,0.15,{BackgroundColor3=C.accent}) end
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  DONE
+print("[ExperienceScanner] GUI berhasil dimuat. Klik 'SCAN SEKARANG' untuk memulai.")
